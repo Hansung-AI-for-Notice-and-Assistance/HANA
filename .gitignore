@@ -181,7 +181,9 @@ Test.ipynb
 # *.db
 *.pdf
 *.pkl
+# 모든 마크다운 파일을 무시하지만, README.md는 추적
 *.md
+!README.md
 *.gguf
 *.faiss
 *.index
