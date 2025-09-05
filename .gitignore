@@ -177,6 +177,7 @@ pyrightconfig.json
 
 # 파일
 .DS_Store
+Test.ipynb
 # *.db
 *.pdf
 *.pkl
@@ -190,3 +191,4 @@ pyrightconfig.json
 
 # 폴더
 */cache/*
+data/*
