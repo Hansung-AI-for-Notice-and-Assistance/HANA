@@ -3,7 +3,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain.agents import create_tool_calling_agent
 from langchain.agents import AgentExecutor
 from langchain_teddynote.messages import AgentStreamParser
-from langchain_teddynote import logging
+from langsmith_config import langsmith
 from HanaVectorStore import HanaVectorStore
 from constants import Prompt, DefaultValues, Messages
 
@@ -13,7 +13,7 @@ class HanaAgent:
         llm_model: str = DefaultValues.LLM_MODEL.value,
         vector_store: HanaVectorStore = None
     ):
-        logging.langsmith(project_name)
+        langsmith(project_name)
         self.llm = ChatOpenAI(model=llm_model, temperature=DefaultValues.TEMPERATURE.value)
         self.vector_store = vector_store
 
