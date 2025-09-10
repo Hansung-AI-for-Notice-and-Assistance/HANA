@@ -194,3 +194,13 @@ Test.ipynb
 # 폴더
 */cache/*
 data/*
+docs
+
+# vscode
+.vscode/
+
+# 레거시 파일들
+legacy/
+
+# 향후 개발 기능들
+features/
