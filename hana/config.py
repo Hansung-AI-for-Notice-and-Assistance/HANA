@@ -19,14 +19,14 @@ class Settings(BaseSettings):
     NOTICE_CRAWLING_FILE: str = "data/notice_db.txt"
     
     # 벡터DB 설정
-    VECTOR_BACKEND: str = "faiss"  # "faiss" | "pinecone"
-    FAISS_DIR: str = "data/faiss/hana_index"
+    VECTOR_BACKEND: str = "chroma"  # "chroma" | "pinecone"
+    CHROMA_DIR: str = "data/chroma/hana_index"
     PINECONE_INDEX: str = "hana-index"
     PINECONE_NS: str = "default"
     
     # 임베딩 설정
-    EMBEDDING_PROVIDER: str = "openai"  # "openai" | "upstage"
-    OPENAI_EMBEDDING_MODEL: str = "text-embedding-3-small"
+    EMBEDDING_PROVIDER: str = "upstage"  # "openai" | "upstage"
+    UPSTAGE_EMBEDDING_MODEL: str = "solar-embedding-1-large"
     
     # LLM 설정
     LLM_MODEL: str = "gpt-4o-mini"

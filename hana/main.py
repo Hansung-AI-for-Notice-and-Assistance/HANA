@@ -22,15 +22,15 @@ def build_agent(cfg: Settings = None):
     # 벡터 스토어 생성
     vector_store = HanaVectorStore(cfg.NOTICE_CRAWLING_FILE)
     
-    # FAISS 인덱스가 있는지 확인
-    if not os.path.isdir(cfg.FAISS_DIR):
-        print(f"📚 FAISS 인덱스가 없습니다. 새로 생성합니다: {cfg.FAISS_DIR}")
+    # Chroma 인덱스가 있는지 확인
+    if not os.path.isdir(cfg.CHROMA_DIR):
+        print(f"📚 Chroma 인덱스가 없습니다. 새로 생성합니다: {cfg.CHROMA_DIR}")
         vector_store.create_vector_store()
-        vector_store.save_vector_store(cfg.FAISS_DIR)
-        print("✅ FAISS 인덱스 생성 완료!")
+        vector_store.save_vector_store(cfg.CHROMA_DIR)
+        print("✅ Chroma 인덱스 생성 완료!")
     else:
-        print(f"📚 기존 FAISS 인덱스를 로드합니다: {cfg.FAISS_DIR}")
-        vector_store.load_vector_store(cfg.FAISS_DIR)
+        print(f"📚 기존 Chroma 인덱스를 로드합니다: {cfg.CHROMA_DIR}")
+        vector_store.load_vector_store(cfg.CHROMA_DIR)
     
     # 에이전트 생성
     return HanaAgent(
