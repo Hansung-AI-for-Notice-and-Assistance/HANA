@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     
     # 벡터DB 설정
     VECTOR_BACKEND: str = "chroma"  # "chroma" | "pinecone"
-    CHROMA_DIR: str = "data/chroma/hana_index"
+    CHROMA_DIR: str = "data/chroma"
     PINECONE_INDEX: str = "hana-index"
     PINECONE_NS: str = "default"
     

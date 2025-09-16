@@ -11,7 +11,7 @@ from langchain_upstage import UpstageEmbeddings
 from langchain_community.document_loaders import TextLoader
 from langchain.tools.retriever import create_retriever_tool
 from langchain_core.documents import Document
-from vector_tmp.constants import DefaultValues
+from config import Settings
 
 
 class HanaVectorStore:
@@ -19,6 +19,7 @@ class HanaVectorStore:
     
     def __init__(self, load_text_file: str, chunk_size: int = 1500, chunk_overlap: int = 100):
         load_dotenv()
+        self.settings = Settings()
         self.load_text_file = load_text_file
         self.chunk_size = chunk_size
         self.chunk_overlap = chunk_overlap
@@ -27,13 +28,13 @@ class HanaVectorStore:
     
     def _get_embeddings(self):
         """임베딩 모델 초기화"""
-        if DefaultValues.EMBEDDING_PROVIDER.value == "upstage":
+        if self.settings.EMBEDDING_PROVIDER == "upstage":
             # Upstage API 키 확인
             if not os.getenv("UPSTAGE_API_KEY"):
                 raise ValueError("UPSTAGE_API_KEY가 설정되지 않았습니다. .env 파일에 UPSTAGE_API_KEY를 추가해주세요.")
             
             return UpstageEmbeddings(
-                model=DefaultValues.EMBEDDING_MODEL.value,
+                model=self.settings.UPSTAGE_EMBEDDING_MODEL,
                 upstage_api_key=os.getenv("UPSTAGE_API_KEY")
             )
         else:
@@ -59,7 +60,7 @@ class HanaVectorStore:
         self.vector_store = Chroma.from_documents(
             documents=split_docs, 
             embedding=self._get_embeddings(),
-            persist_directory=DefaultValues.CHROMA_PERSIST_DIRECTORY.value
+            persist_directory="data/chroma"
         )
         
         # Retriever를 생성
@@ -72,10 +73,9 @@ class HanaVectorStore:
         if not os.path.isdir(index_dir):
             raise FileNotFoundError(f"Vector store index not found: {index_dir}")
             
-        self.vector_store = Chroma.load_local(
-            folder_path=index_dir,
-            embeddings=self._get_embeddings(),
-            allow_dangerous_deserialization=True
+        self.vector_store = Chroma(
+            persist_directory=index_dir,
+            embedding_function=self._get_embeddings()
         )
         self.retriever = self.vector_store.as_retriever()
         return self.retriever
@@ -86,34 +86,55 @@ class HanaVectorStore:
             raise RuntimeError("No vector store to save. Create first.")
             
         os.makedirs(index_dir, exist_ok=True)
-        self.vector_store.save_local(index_dir)
+        # Chroma는 persist_directory로 자동 저장되므로 별도 저장 불필요
+        print(f"✅ 벡터 스토어가 {index_dir}에 저장되었습니다.")
     
     def parse_notice_file(self, file_path: str):
         """텍스트 파일에서 공지사항들을 파싱하여 카테고리별로 분류"""
         with open(file_path, 'r', encoding='utf-8') as f:
             content = f.read()
         
-        # "===== Notice DB Start =====" 로 공지사항들을 분리
-        notices = content.split("===== Notice DB Start =====")[1:]
+        # "===== Notice DB Start =====" 이후의 내용을 가져오고, "--------------------------------------------------"로 공지사항들을 분리
+        if "===== Notice DB Start =====" in content:
+            content_after_start = content.split("===== Notice DB Start =====")[1]
+        else:
+            content_after_start = content
+        
+        notices = content_after_start.split("--------------------------------------------------")
+        print(f"📋 총 {len(notices)}개의 공지사항 블록 발견")
         
         categorized_docs = {}
+        processed_count = 0
+        skipped_count = 0
         
-        for notice in notices:
+        for i, notice in enumerate(notices):
             if not notice.strip():
+                skipped_count += 1
                 continue
                 
             # 카테고리 추출
             category = self._extract_category(notice)
             if not category:
+                print(f"⚠️ {i+1}번째 공지사항: 카테고리를 찾을 수 없음")
+                skipped_count += 1
                 continue
                 
             # Document 생성
             doc = self._create_document_from_notice(notice, category)
+            if not doc:
+                print(f"⚠️ {i+1}번째 공지사항: Document 생성 실패")
+                skipped_count += 1
+                continue
             
             if category not in categorized_docs:
                 categorized_docs[category] = []
             categorized_docs[category].append(doc)
+            processed_count += 1
+            
+            if processed_count <= 5:  # 처음 5개만 상세 로그
+                print(f"✅ {i+1}번째 공지사항: {category} 카테고리 - {doc.metadata.get('title', '제목없음')}")
         
+        print(f"📊 처리 결과: {processed_count}개 성공, {skipped_count}개 건너뜀")
         return categorized_docs
     
     def _extract_category(self, notice_text: str):
@@ -143,6 +164,11 @@ class HanaVectorStore:
                 content = notice_text[content_start + 3:].strip()
                 break
         
+        # 필수 필드 검증
+        if not title or not post_id:
+            print(f"⚠️ Document 생성 실패 - 제목: '{title}', ID: '{post_id}'")
+            return None
+        
         # Document 생성
         page_content = f"제목: {title}\n\n내용: {content}"
         metadata = {
@@ -168,7 +194,7 @@ class HanaVectorStore:
             split_docs = text_splitter.split_documents(docs)
             
             # 카테고리별 벡터 스토어 생성
-            category_dir = f"chroma_db/{category}"
+            category_dir = f"data/chroma/{category}"
             vector_store = Chroma.from_documents(
                 documents=split_docs,
                 embedding=self._get_embeddings(),
@@ -193,5 +219,5 @@ class HanaVectorStore:
         category_stores = self.create_category_vector_stores(categorized_docs)
         
         print("\n🎉 모든 카테고리별 벡터 스토어 생성 완료!")
-        return category_stores
+        return category_stores, categorized_docs
 

@@ -11,6 +11,7 @@ sys.path.insert(0, str(parent_dir))
 from hana.config import Settings
 from hana.vectorstore import HanaVectorStore
 from hana.agent.hana_agent import HanaAgent
+from hana.create_category_index import create_category_indexes
 
 
 def build_agent(cfg: Settings = None):
@@ -22,15 +23,25 @@ def build_agent(cfg: Settings = None):
     # 벡터 스토어 생성
     vector_store = HanaVectorStore(cfg.NOTICE_CRAWLING_FILE)
     
-    # Chroma 인덱스가 있는지 확인
-    if not os.path.isdir(cfg.CHROMA_DIR):
-        print(f"📚 Chroma 인덱스가 없습니다. 새로 생성합니다: {cfg.CHROMA_DIR}")
-        vector_store.create_vector_store()
-        vector_store.save_vector_store(cfg.CHROMA_DIR)
-        print("✅ Chroma 인덱스 생성 완료!")
+    # 카테고리별 벡터 스토어가 있는지 확인
+    # 상대 경로를 절대 경로로 변환
+    chroma_abs_path = os.path.abspath(cfg.CHROMA_DIR)
+    category_dir = f"{chroma_abs_path}/한성공지"  # 대표 카테고리로 확인
+    if not os.path.isdir(category_dir):
+        print(f"📚 카테고리별 벡터 인덱스가 없습니다. 새로 생성합니다...")
+        print(f"📁 대상 파일: {cfg.NOTICE_CRAWLING_FILE}")
+        
+        # 카테고리별 벡터 인덱스 생성 (전체 배치 처리)
+        category_stores = create_category_indexes()
+        
+        print(f"✅ 카테고리별 벡터 인덱스 생성 완료! ({len(category_stores)}개 카테고리)")
+        
+        # 생성된 벡터 스토어를 로드
+        vector_store.load_vector_store(category_dir)
     else:
-        print(f"📚 기존 Chroma 인덱스를 로드합니다: {cfg.CHROMA_DIR}")
-        vector_store.load_vector_store(cfg.CHROMA_DIR)
+        print(f"📚 기존 카테고리별 벡터 인덱스를 사용합니다: {chroma_abs_path}")
+        # 기존 벡터 스토어 로드 (대표 카테고리)
+        vector_store.load_vector_store(category_dir)
     
     # 에이전트 생성
     return HanaAgent(

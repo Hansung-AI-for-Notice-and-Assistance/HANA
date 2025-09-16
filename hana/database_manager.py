@@ -44,7 +44,8 @@ class DatabaseManager:
             parsed = urlparse(database_url)
             
             # URL 디코딩된 비밀번호 처리
-            password = parsed.password
+            from urllib.parse import unquote
+            password = unquote(parsed.password) if parsed.password else None
             
             return {
                 'host': parsed.hostname,
@@ -61,6 +62,10 @@ class DatabaseManager:
         """MySQL 데이터베이스에 연결"""
         try:
             logger.info(f"데이터베이스 연결 시도: {self.host}:{self.port}/{self.database}")
+            logger.info(f"사용자: {self.user}")
+            logger.info(f"비밀번호 길이: {len(self.password) if self.password else 0}")
+            logger.info(f"비밀번호 첫 3자: {self.password[:3] if self.password else 'None'}")
+            
             self.connection = pymysql.connect(
                 host=self.host,
                 user=self.user,
@@ -75,6 +80,7 @@ class DatabaseManager:
             return True
         except Exception as e:
             logger.error(f"데이터베이스 연결 오류: {e}")
+            logger.error(f"연결 정보: {self.host}:{self.port}/{self.database}, user: {self.user}")
             return False
     
     def create_table(self) -> bool:
@@ -87,12 +93,13 @@ class DatabaseManager:
                 link TEXT,
                 content LONGTEXT,
                 image TEXT,
-                date DATETIME,
+                startDate DATETIME,
+                endDate DATETIME,
                 category VARCHAR(100),
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE NOW(),
                 INDEX idx_category (category),
-                INDEX idx_date (date),
+                INDEX idx_start_date (startDate),
                 INDEX idx_title (title(100))
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
             """
@@ -149,6 +156,16 @@ class DatabaseManager:
                     date_str = line.replace('게시 날짜:', '').strip()
                     notice['date'] = self._parse_date(date_str)
                 
+                # 시작일 파싱
+                elif line.startswith('시작일:'):
+                    start_date_str = line.replace('시작일:', '').strip()
+                    notice['startDate'] = self._parse_date_or_none(start_date_str)
+                
+                # 종료일 파싱
+                elif line.startswith('종료일:'):
+                    end_date_str = line.replace('종료일:', '').strip()
+                    notice['endDate'] = self._parse_date_or_none(end_date_str)
+                
                 # 카테고리 파싱
                 elif line.startswith('카테고리:'):
                     notice['category'] = line.replace('카테고리:', '').strip()
@@ -191,6 +208,12 @@ class DatabaseManager:
                 logger.warning(f"날짜 파싱 실패: {date_str}")
                 return None
     
+    def _parse_date_or_none(self, date_str: str) -> Optional[datetime]:
+        """날짜 문자열을 datetime 객체로 변환하거나 "없음"인 경우 None 반환"""
+        if date_str == "없음" or not date_str.strip():
+            return None
+        return self._parse_date(date_str)
+    
     def _parse_image_urls(self, lines: List[str], start_idx: int) -> str:
         """이미지 URL들을 파싱"""
         image_urls = []
@@ -227,11 +250,11 @@ class DatabaseManager:
         return '\n'.join(content_lines) if content_lines else None
     
     def insert_notice(self, notice: Dict) -> bool:
-        """단일 공지사항을 데이터베이스에 삽입"""
+        """단일 공지사항을 데이터베이스에 삽입 (중복 방지)"""
         try:
             insert_query = """
-            INSERT INTO posts (title, link, content, image, date, category)
-            VALUES (%s, %s, %s, %s, %s, %s)
+            INSERT INTO posts (title, link, content, image, startDate, endDate, category, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())
             """
             
             values = (
@@ -239,7 +262,8 @@ class DatabaseManager:
                 notice.get('link'),
                 notice.get('content'),
                 notice.get('image'),
-                notice.get('date'),
+                notice.get('startDate'),
+                notice.get('endDate'),
                 notice.get('category')
             )
             
@@ -250,14 +274,27 @@ class DatabaseManager:
             return False
     
     def insert_notices_batch(self, notices: List[Dict]) -> int:
-        """여러 공지사항을 배치로 삽입"""
+        """여러 공지사항을 배치로 삽입 (중복 방지)"""
         success_count = 0
+        duplicate_count = 0
         
         for notice in notices:
-            if self.insert_notice(notice):
-                success_count += 1
+            try:
+                # 제목과 링크로 중복 확인
+                check_query = "SELECT COUNT(*) FROM posts WHERE title = %s AND link = %s"
+                self.cursor.execute(check_query, (notice.get('title'), notice.get('link')))
+                exists = self.cursor.fetchone()[0] > 0
+                
+                if exists:
+                    duplicate_count += 1
+                    logger.debug(f"공지사항 '{notice.get('title')}'는 이미 존재합니다. 건너뜁니다.")
+                else:
+                    if self.insert_notice(notice):
+                        success_count += 1
+            except Exception as e:
+                logger.error(f"공지사항 '{notice.get('title')}' 처리 오류: {e}")
         
-        logger.info(f"총 {len(notices)}개 중 {success_count}개 공지사항 삽입 성공")
+        logger.info(f"총 {len(notices)}개 중 {success_count}개 새로 삽입, {duplicate_count}개 중복 건너뜀")
         return success_count
     
     def get_notice_count(self) -> int:
@@ -278,6 +315,54 @@ class DatabaseManager:
         except Exception as e:
             logger.error(f"테이블 삭제 오류: {e}")
             return False
+    
+    def delete_old_posts(self, days_ago: int = 365) -> int:
+        """지정된 일수 이전의 공지사항 삭제 (startDate 기준)"""
+        try:
+            # 작년의 오늘 날짜 계산
+            from datetime import datetime, timedelta
+            cutoff_date = datetime.now() - timedelta(days=days_ago)
+            
+            # 삭제할 데이터 수 조회 (startDate가 NULL이 아닌 경우만)
+            count_query = "SELECT COUNT(*) FROM posts WHERE startDate IS NOT NULL AND startDate < %s"
+            self.cursor.execute(count_query, (cutoff_date,))
+            count_to_delete = self.cursor.fetchone()[0]
+            
+            if count_to_delete > 0:
+                # 오래된 데이터 삭제
+                delete_query = "DELETE FROM posts WHERE startDate IS NOT NULL AND startDate < %s"
+                self.cursor.execute(delete_query, (cutoff_date,))
+                logger.info(f"{cutoff_date.strftime('%Y-%m-%d')} 이전 {count_to_delete}개 공지사항 삭제 완료")
+                return count_to_delete
+            else:
+                logger.info("삭제할 오래된 공지사항이 없습니다.")
+                return 0
+                
+        except Exception as e:
+            logger.error(f"오래된 공지사항 삭제 오류: {e}")
+            return 0
+    
+    def fix_updated_at_timestamps(self) -> int:
+        """updated_at이 0000-00-00인 레코드들을 현재 시간으로 수정"""
+        try:
+            # updated_at이 0000-00-00인 레코드 수 확인
+            count_query = "SELECT COUNT(*) FROM posts WHERE updated_at = '0000-00-00 00:00:00'"
+            self.cursor.execute(count_query)
+            count_to_fix = self.cursor.fetchone()[0]
+            
+            if count_to_fix > 0:
+                # updated_at을 현재 시간으로 수정
+                update_query = "UPDATE posts SET updated_at = NOW() WHERE updated_at = '0000-00-00 00:00:00'"
+                self.cursor.execute(update_query)
+                logger.info(f"{count_to_fix}개 레코드의 updated_at을 현재 시간으로 수정했습니다.")
+                return count_to_fix
+            else:
+                logger.info("수정할 updated_at 레코드가 없습니다.")
+                return 0
+                
+        except Exception as e:
+            logger.error(f"updated_at 수정 오류: {e}")
+            return 0
     
     def close(self):
         """데이터베이스 연결 종료"""
@@ -311,8 +396,13 @@ def load_notice_data_to_database(file_path: str) -> bool:
             logger.error("파싱된 공지사항이 없습니다.")
             return False
         
-        # 기존 데이터 삭제 (선택사항)
-        # db_manager.clear_table()
+        # 오래된 데이터 삭제 (작년의 오늘 이전)
+        deleted_count = db_manager.delete_old_posts(days_ago=365)
+        if deleted_count > 0:
+            logger.info(f"작년의 오늘 이전 {deleted_count}개 공지사항을 삭제했습니다.")
+        
+        # 기존 데이터의 updated_at 수정 (0000-00-00인 경우)
+        db_manager.fix_updated_at_timestamps()
         
         # 데이터 삽입
         success_count = db_manager.insert_notices_batch(notices)
@@ -331,7 +421,7 @@ def load_notice_data_to_database(file_path: str) -> bool:
 
 if __name__ == "__main__":
     # 테스트 실행
-    file_path = "data/notice_db.txt"
+    file_path = "../data/notice_db.txt"
     success = load_notice_data_to_database(file_path)
     
     if success:
