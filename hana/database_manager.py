@@ -6,10 +6,130 @@ from typing import List, Dict, Optional
 import logging
 from urllib.parse import urlparse
 from dotenv import load_dotenv
+import openai
+from hana.config import Settings
 
 # 로깅 설정
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+def clean_markdown_text(text: str) -> str:
+    """markdown 문법을 제거하고 순수 텍스트로 변환"""
+    if not text:
+        return ""
+    
+    # markdown 문법 제거
+    # 헤더 제거 (# ## ###)
+    text = re.sub(r'^#{1,6}\s*', '', text, flags=re.MULTILINE)
+    
+    # 볼드/이탤릭 제거 (**text** *text*)
+    text = re.sub(r'\*\*(.*?)\*\*', r'\1', text)
+    text = re.sub(r'\*(.*?)\*', r'\1', text)
+    
+    # 링크 제거 [text](url) -> text
+    text = re.sub(r'\[([^\]]+)\]\([^\)]+\)', r'\1', text)
+    
+    # 이미지 제거 ![alt](url)
+    text = re.sub(r'!\[([^\]]*)\]\([^\)]+\)', '', text)
+    
+    # 코드 블록 제거 (```code```)
+    text = re.sub(r'```.*?```', '', text, flags=re.DOTALL)
+    
+    # 인라인 코드 제거 (`code`)
+    text = re.sub(r'`([^`]+)`', r'\1', text)
+    
+    # 리스트 마커 제거 (- * +)
+    text = re.sub(r'^[\s]*[-*+]\s*', '', text, flags=re.MULTILINE)
+    
+    # 번호 리스트 제거 (1. 2. 3.)
+    text = re.sub(r'^[\s]*\d+\.\s*', '', text, flags=re.MULTILINE)
+    
+    # 인용문 제거 (> text)
+    text = re.sub(r'^[\s]*>\s*', '', text, flags=re.MULTILINE)
+    
+    # 수평선 제거 (--- ***)
+    text = re.sub(r'^[\s]*[-*_]{3,}[\s]*$', '', text, flags=re.MULTILINE)
+    
+    # HTML 태그 제거
+    text = re.sub(r'<[^>]+>', '', text)
+    
+    # 특수문자 정리 (연속된 공백, 줄바꿈 정리)
+    text = re.sub(r'\s+', ' ', text)
+    text = re.sub(r'\n\s*\n', '\n', text)
+    
+    return text.strip()
+
+def generate_summary(content: str, max_length: int = 65) -> str:
+    """OpenAI API를 사용하여 content를 요약"""
+    if not content:
+        return ""
+    
+    try:
+        # OpenAI API 설정
+        settings = Settings()
+        openai.api_key = settings.OPENAI_API_KEY or os.getenv("OPENAI_API_KEY")
+        
+        if not openai.api_key:
+            logger.warning("OpenAI API 키가 설정되지 않았습니다. 기본 요약을 생성합니다.")
+            return create_fallback_summary(content, max_length)
+        
+        # content가 너무 길면 앞부분만 사용 (토큰 제한 고려)
+        if len(content) > 2000:
+            content = content[:2000] + "..."
+        
+        # markdown 정리
+        clean_content = clean_markdown_text(content)
+        
+        # 요약 프롬프트
+        prompt = f"""다음 텍스트를 {max_length}자 이내로 간단히 요약해주세요. 
+특수문자나 마크다운 문법 없이 순수한 한국어 텍스트로만 작성해주세요.
+
+텍스트:
+{clean_content}
+
+요약:"""
+        
+        # OpenAI API 호출
+        response = openai.chat.completions.create(
+            model="gpt-4o-mini",
+            messages=[
+                {"role": "system", "content": "당신은 한국어 텍스트 요약 전문가입니다. 주어진 텍스트를 정확하고 간결하게 요약합니다."},
+                {"role": "user", "content": prompt}
+            ],
+            max_tokens=100,
+            temperature=0.3
+        )
+        
+        summary = response.choices[0].message.content.strip()
+        
+        # 65자 제한 적용
+        if len(summary) > max_length:
+            summary = summary[:max_length-3] + "..."
+        
+        return summary
+        
+    except Exception as e:
+        logger.error(f"OpenAI API 요약 생성 실패: {e}")
+        return create_fallback_summary(content, max_length)
+
+def create_fallback_summary(content: str, max_length: int = 65) -> str:
+    """OpenAI API 실패 시 기본 요약 생성"""
+    if not content:
+        return ""
+    
+    # markdown 정리
+    clean_content = clean_markdown_text(content)
+    
+    # 첫 번째 문장이나 65자 이내로 자르기
+    sentences = clean_content.split('.')
+    if sentences and len(sentences[0]) <= max_length:
+        summary = sentences[0].strip()
+        if not summary.endswith('.'):
+            summary += '.'
+    else:
+        summary = clean_content[:max_length-3] + "..."
+    
+    return summary
 
 class DatabaseManager:
     def __init__(self, host: str = None, user: str = None, 
@@ -92,6 +212,7 @@ class DatabaseManager:
                 title VARCHAR(500) NOT NULL,
                 link TEXT,
                 content LONGTEXT,
+                summary VARCHAR(100),
                 image TEXT,
                 startDate DATETIME,
                 endDate DATETIME,
@@ -250,17 +371,24 @@ class DatabaseManager:
         return '\n'.join(content_lines) if content_lines else None
     
     def insert_notice(self, notice: Dict) -> bool:
-        """단일 공지사항을 데이터베이스에 삽입 (중복 방지)"""
+        """단일 공지사항을 데이터베이스에 삽입 (중복 방지, summary 자동 생성)"""
         try:
+            # summary가 없으면 content에서 자동 생성
+            summary = notice.get('summary')
+            if not summary and notice.get('content'):
+                summary = generate_summary(notice.get('content'), max_length=65)
+                logger.info(f"Summary 자동 생성: {summary[:30]}...")
+            
             insert_query = """
-            INSERT INTO posts (title, link, content, image, startDate, endDate, category, updated_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())
+            INSERT INTO posts (title, link, content, summary, image, startDate, endDate, category, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW())
             """
             
             values = (
                 notice.get('title'),
                 notice.get('link'),
                 notice.get('content'),
+                summary,
                 notice.get('image'),
                 notice.get('startDate'),
                 notice.get('endDate'),
@@ -296,6 +424,42 @@ class DatabaseManager:
         
         logger.info(f"총 {len(notices)}개 중 {success_count}개 새로 삽입, {duplicate_count}개 중복 건너뜀")
         return success_count
+    
+    def update_missing_summaries(self) -> int:
+        """summary가 없는 기존 레코드들에 summary 생성하여 업데이트"""
+        try:
+            # summary가 NULL이거나 빈 문자열인 레코드 조회
+            select_query = """
+            SELECT post_id, title, content 
+            FROM posts 
+            WHERE (summary IS NULL OR summary = '') AND content IS NOT NULL AND content != ''
+            """
+            self.cursor.execute(select_query)
+            records = self.cursor.fetchall()
+            
+            updated_count = 0
+            for record in records:
+                post_id, title, content = record
+                try:
+                    # summary 생성
+                    summary = generate_summary(content, max_length=65)
+                    
+                    # 업데이트
+                    update_query = "UPDATE posts SET summary = %s WHERE post_id = %s"
+                    self.cursor.execute(update_query, (summary, post_id))
+                    updated_count += 1
+                    
+                    logger.info(f"Post ID {post_id} summary 업데이트: {summary[:30]}...")
+                    
+                except Exception as e:
+                    logger.error(f"Post ID {post_id} summary 업데이트 실패: {e}")
+            
+            logger.info(f"총 {updated_count}개 레코드의 summary를 업데이트했습니다.")
+            return updated_count
+            
+        except Exception as e:
+            logger.error(f"Summary 업데이트 중 오류 발생: {e}")
+            return 0
     
     def get_notice_count(self) -> int:
         """저장된 공지사항 수 조회"""
@@ -407,9 +571,15 @@ def load_notice_data_to_database(file_path: str) -> bool:
         # 데이터 삽입
         success_count = db_manager.insert_notices_batch(notices)
         
+        # summary가 없는 기존 레코드들에 summary 생성
+        logger.info("기존 데이터의 summary 업데이트 중...")
+        updated_summary_count = db_manager.update_missing_summaries()
+        
         # 결과 출력
         total_count = db_manager.get_notice_count()
         logger.info(f"데이터베이스에 총 {total_count}개의 공지사항이 저장되었습니다.")
+        if updated_summary_count > 0:
+            logger.info(f"기존 {updated_summary_count}개 레코드의 summary를 업데이트했습니다.")
         
         return success_count > 0
         

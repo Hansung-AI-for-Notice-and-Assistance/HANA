@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     
     # LLM 설정
     LLM_MODEL: str = "gpt-4o-mini"
+    OPENAI_API_KEY: str = ""
     
     # 검색 설정
     TOP_K: int = 2
