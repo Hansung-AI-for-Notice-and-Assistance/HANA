@@ -177,7 +177,6 @@ pyrightconfig.json
 
 # 파일
 .DS_Store
-Test.ipynb
 # *.db
 *.pdf
 *.pkl
@@ -195,6 +194,7 @@ Test.ipynb
 */cache/*
 data/*
 docs
+test
 
 # vscode
 .vscode/

@@ -43,7 +43,7 @@ def build_agent(cfg: Settings = None):
         # 기존 벡터 스토어 로드 (대표 카테고리)
         vector_store.load_vector_store(category_dir)
     
-    # 에이전트 생성
+    # 에이전트 생성 (LangGraph 기반)
     return HanaAgent(
         llm_model=cfg.LLM_MODEL, 
         vector_store=vector_store
@@ -62,8 +62,9 @@ if __name__ == "__main__":
         print(f"❓ 질문: {query}")
         print("=" * 50)
         
-        # 스트리밍 방식으로 실행
-        agent.run_with_observation(query)
+        # LangGraph 방식으로 실행 (디버그 모드)
+        response = agent._run_with_debug(query)
+        print(f"🤖 응답: {response}")
         
         print("\n" + "=" * 50)
         print("✅ 실행 완료!")

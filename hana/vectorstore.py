@@ -11,7 +11,7 @@ from langchain_upstage import UpstageEmbeddings
 from langchain_community.document_loaders import TextLoader
 from langchain.tools.retriever import create_retriever_tool
 from langchain_core.documents import Document
-from config import Settings
+from .config import Settings
 
 
 class HanaVectorStore:
